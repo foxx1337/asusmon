@@ -48,6 +48,50 @@ internal sealed record EnumOption(string Id, string Name, uint Value, string[]? 
 }
 
 /// <summary>
+/// Display Color Space. It has no feature code of its own: it lives in the
+/// HIGH byte of the GameVisual register (0xDC), with the preset in the low
+/// byte, so a PG32UCWM on sRGB + User reads 0x0104 and reports max 0x020A.
+/// The capability string spells both halves out separately -
+/// <c>DC(0000 0100 0200 01 02 04 05 06 07 08 09 0A)</c>.
+/// DisplayWidgetCenter acknowledges the split only on the read path
+/// (<c>VCPAPI.GetSplendidModeFromTable</c> masks <c>currentLocal &amp; 0xFF</c>)
+/// and never exposes the setting, which is why its own preset switch - a bare
+/// 1..10 written to 220 - silently resets the panel to Wide Gamut.
+/// </summary>
+internal static class ColorSpace
+{
+    /// <summary>The register the high byte belongs to.</summary>
+    public const byte Code = Vcp.GameVisual;
+
+    /// <summary>Tokens accepted in place of <c>colorspace</c> after <c>set</c>.</summary>
+    public static readonly string[] VerbAliases =
+        ["colorspace", "color-space", "colourspace", "colour-space", "gamut", "cs"];
+
+    public static bool IsVerb(string token) =>
+        VerbAliases.Contains(token, StringComparer.OrdinalIgnoreCase);
+
+    public static readonly EnumOption[] Options =
+    [
+        new("wide",  "Wide Gamut", 0x00, ["0", "widegamut", "native", "full"]),
+        new("srgb",  "sRGB",       0x01, ["1"]),
+        new("dcip3", "DCI-P3",     0x02, ["2", "p3", "dci", "dci-p3"]),
+    ];
+
+    public static EnumOption? Resolve(string token) =>
+        Options.FirstOrDefault(o => o.Matches(token));
+
+    public static EnumOption? Describe(uint value) =>
+        Options.FirstOrDefault(o => o.Value == value);
+
+    /// <summary>Splits a packed 0xDC reading into its two independent halves.</summary>
+    public static uint PresetOf(uint packed) => packed & 0xFF;
+
+    public static uint SpaceOf(uint packed) => (packed >> 8) & 0xFF;
+
+    public static uint Pack(uint space, uint preset) => ((space & 0xFF) << 8) | (preset & 0xFF);
+}
+
+/// <summary>
 /// Shadow Boost, VCP 0xE5. Lifts shadow detail without washing out midtones.
 /// Names come from the combo box DisplayWidgetCenter builds in
 /// <c>GameVisualPage</c>; the value mapping is confirmed by

@@ -238,6 +238,11 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         vm.Settings.Clear();
         vm.Settings.Add(new SettingViewModel("Pipeline", summary.IsHdrActive ? "HDR" : "SDR"));
+
+        if (summary.ColorSpace is { } colorSpace)
+        {
+            vm.Settings.Add(new SettingViewModel("Color space", colorSpace.Describe()));
+        }
         vm.Settings.Add(new SettingViewModel("Model", summary.Model ?? "unknown"));
         vm.Settings.Add(new SettingViewModel("Family", summary.ProductLine.ToString()));
         vm.Settings.Add(new SettingViewModel("Input", summary.InputSourceName ?? "n/a"));

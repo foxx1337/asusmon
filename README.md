@@ -7,7 +7,8 @@ over the video cable via `dxva2.dll` — but as a single ~200 KB executable with
 services, no tray icon and no background processes.
 
 Primary use case: list and switch **GameVisual** presets from the command line,
-plus brightness, contrast and Shadow Boost.
+plus brightness, contrast, Shadow Boost, Display Color Space and the front-panel
+OSD controls.
 
 ```
 asusmon list
@@ -27,8 +28,9 @@ The executable has one entry point and two faces:
 The window lists every monitor with its GameVisual preset in a drop-down and
 brightness and contrast on sliders, all live. Slider writes are debounced by
 200 ms so that dragging one does not flood the DDC channel, and the value is
-re-read afterwards so the slider shows what the panel actually accepted.
-Shadow Boost is command-line only.
+re-read afterwards so the slider shows what the panel actually accepted. The
+Display Color Space is shown read-only; changing it, Shadow Boost and the OSD
+controls are command-line only.
 
 This works because the binary is linked as `IMAGE_SUBSYSTEM_WINDOWS_CUI` *and*
 declares `consoleAllocationPolicy` = `detached` in its manifest, a
@@ -68,7 +70,7 @@ asusmon [options] <command> [arguments]
 
 ### Settings
 
-`set` takes one of three kinds of setting. Names and values are case
+`set` takes one of four kinds of setting. Names and values are case
 insensitive, and `asusmon help` prints the full alias list — that help text is
 generated from the same tables the parser uses, so it cannot drift.
 
@@ -78,10 +80,14 @@ generated from the same tables the parser uses, so it cannot drift.
 | `brightness` | `0`-max, or relative `+10` / `-10` | `bright`, `lum`, `luminance` |
 | `contrast` | `0`-max, or relative `+10` / `-10` | `cont` |
 | `shadowboost` | `off`, `level1`, `level2`, `level3`, `dynamic` | `shadow-boost`, `shadow`, `sb` |
+| `colorspace` | `wide`, `srgb`, `dcip3` | `color-space`, `colourspace`, `colour-space`, `gamut`, `cs` |
 
 Shadow Boost levels also accept the bare digits `0`-`4`, their display names
 (`"Level 2"`, `"Dynamic Adjustment"`), and `none`, `low`, `medium`/`mid`, `high`,
 `dyn`/`auto`.
+
+Color spaces also accept the bare digits `0`-`2`, their display names
+(`"Wide Gamut"`, `"DCI-P3"`), and `native`/`full`, `p3`/`dci`.
 
 The maximum for brightness and contrast is read from the panel rather than
 assumed to be 100. Out-of-range values are clamped, with a warning. If a panel
@@ -135,6 +141,8 @@ asusmon set brightness 40     # absolute
 asusmon set contrast +5       # relative
 asusmon set shadowboost level2
 asusmon set sb dynamic        # same thing, short form
+asusmon set colorspace srgb   # Display Color Space, preset untouched
+asusmon set cs wide           # same thing, short form
 asusmon modes                 # ids only, for scripting
 asusmon osd show              # open the OSD
 asusmon osd down 3            # three joystick presses down
@@ -225,7 +233,7 @@ re-read and overwrite it (needed only after a monitor firmware update),
 | `0x60` | Input source |
 | `0x62` | Audio volume |
 | `0x87` | Sharpness |
-| `0xDC` | **GameVisual preset** (SDR) |
+| `0xDC` | **GameVisual preset** (SDR, low byte) + **Display Color Space** (high byte) |
 | `0xE2` | **GameVisual preset** (HDR / Dolby Vision) |
 | `0xE3` | GameVisual preset on ProArt panels |
 | `0xE5` | **Shadow Boost** |
@@ -281,6 +289,40 @@ halves are declared.
 
 A preset only takes effect while the panel is in the matching pipeline: `0xDC`
 applies in SDR, `0xE2` in HDR. `set` warns when the two do not match.
+
+### Display Color Space
+
+`0xDC` has no spare feature code of its own for the colour gamut, so ASUS packs
+two independent settings into it: the **low byte is the GameVisual preset**, the
+**high byte is the Display Color Space**. A PG32UCWM on sRGB with the User
+preset reads `0x0104`, and reports its range the same way, `max=0x020A`.
+
+| High byte | Color space |
+| --- | --- |
+| `0x00` | Wide Gamut |
+| `0x01` | sRGB |
+| `0x02` | DCI-P3 |
+
+The capability string spells both halves out separately, exactly as it does for
+`0xE2` — `DC(0000 0100 0200 01 02 04 05 06 07 08 09 0A)`. `asusmon` takes the
+high byte of the panel's reported maximum as the authority on which spaces are
+legal, so a model with fewer gamuts narrows the list automatically. The setting
+is **global**, not stored per preset: verified by selecting DCI-P3 under User,
+writing a bare preset, and returning to User, which came back Wide Gamut.
+
+This packing is the one place `asusmon` deliberately departs from
+DisplayWidgetCenter. ASUS masks the high byte off when *reading*
+(`VCPAPI.GetSplendidModeFromTable` does `currentLocal & 0xFF`) but writes a bare
+`1`-`10` to `220` when *setting* a preset, which zeroes the high byte and
+silently drags the panel back to Wide Gamut on every preset switch.
+DisplayWidgetCenter never exposes the setting either — there is no colour-space
+row in `AppConfig\DisplayModeCapability_Gaming`.
+
+`asusmon` instead reads the register first and carries the existing high byte
+across, so switching presets leaves the colour space alone. `set colorspace`
+does the mirror image, replacing the high byte and keeping the preset.
+`GetGameVisualGroup` in DisplayWidgetCenter forgets to mask at all, which is why
+an sRGB panel also confuses ASUS's own preset detection.
 
 ### Shadow Boost
 

@@ -8,6 +8,15 @@ internal readonly record struct Reading(uint Current, uint Maximum)
     public override string ToString() => $"{Current} / {Maximum}";
 }
 
+/// <summary>
+/// The Display Color Space half of a packed 0xDC reading. <paramref name="Option"/>
+/// is null when the panel reports a space this build has no name for.
+/// </summary>
+internal sealed record ColorSpaceState(EnumOption? Option, uint Value, uint Maximum)
+{
+    public string Describe() => Option?.Name ?? $"unrecognized (0x{Value:X2})";
+}
+
 /// <summary>Everything the CLI and the GUI display about one monitor.</summary>
 internal sealed class DisplaySummary
 {
@@ -36,6 +45,9 @@ internal sealed class DisplaySummary
 
     /// <summary>Raw current value of the feature that carries the preset.</summary>
     public uint? CurrentModeValue { get; init; }
+
+    /// <summary>Display Color Space, null on panels that do not offer one.</summary>
+    public ColorSpaceState? ColorSpace { get; init; }
 
     public IReadOnlyList<GameVisualMode> AvailableModes { get; init; } = [];
 
@@ -220,10 +232,71 @@ internal sealed class AsusDisplay : IDisposable
             return (null, null);
         }
 
+        // On 0xDC the high byte is the Display Color Space, not part of the
+        // preset, so a panel set to sRGB reads 0x0104 for preset 4. ASUS masks
+        // the same way in VCPAPI.GetSplendidModeFromTable. 0xE2 and 0xE3 are
+        // left alone: there the high byte really does select the preset family.
+        uint lookup = code == Vcp.GameVisual ? ColorSpace.PresetOf(reading.Current) : reading.Current;
+
         GameVisualMode? match = modes.FirstOrDefault(
-            m => m.Code == code && m.Value == reading.Current);
+            m => m.Code == code && m.Value == lookup);
 
         return (match, reading.Current);
+    }
+
+    /// <summary>
+    /// Reads the Display Color Space out of the high byte of 0xDC. The panel
+    /// reports its range there too (max 0x020A means spaces 0..2), so a high
+    /// max byte of zero means this model has no such setting.
+    /// </summary>
+    public ColorSpaceState? ReadColorSpace()
+    {
+        if (!IsAsus || ProductLine == ProductLine.ProArt)
+        {
+            return null;
+        }
+
+        if (Read(Vcp.GameVisual) is not { } reading)
+        {
+            return null;
+        }
+
+        uint maximum = ColorSpace.SpaceOf(reading.Maximum);
+
+        if (maximum == 0)
+        {
+            return null;
+        }
+
+        uint value = ColorSpace.SpaceOf(reading.Current);
+
+        return new ColorSpaceState(ColorSpace.Describe(value), value, maximum);
+    }
+
+    /// <summary>
+    /// Writes the Display Color Space while leaving the preset in the low byte
+    /// untouched.
+    /// </summary>
+    public bool ApplyColorSpace(uint space, out uint readBack)
+    {
+        if (Read(Vcp.GameVisual) is not { } current)
+        {
+            readBack = uint.MaxValue;
+            return false;
+        }
+
+        uint value = ColorSpace.Pack(space, current.Current);
+
+        if (!Write(Vcp.GameVisual, value))
+        {
+            readBack = uint.MaxValue;
+            return false;
+        }
+
+        Thread.Sleep(150);
+
+        readBack = Read(Vcp.GameVisual)?.Current ?? uint.MaxValue;
+        return readBack == value;
     }
 
     /// <summary>
@@ -244,6 +317,15 @@ internal sealed class AsusDisplay : IDisposable
             declared.Contains(0x0Au))
         {
             value = 0x0A;
+        }
+
+        // 0xDC packs the Display Color Space into its high byte. Writing a bare
+        // preset number - which is what DisplayWidgetCenter does - zeroes that
+        // byte and silently drags the panel back to Wide Gamut, so carry the
+        // current space across.
+        if (mode.Code == Vcp.GameVisual && Read(Vcp.GameVisual) is { } packed)
+        {
+            value = ColorSpace.Pack(ColorSpace.SpaceOf(packed.Current), value);
         }
 
         if (!Write(mode.Code, value))
@@ -296,6 +378,7 @@ internal sealed class AsusDisplay : IDisposable
             IsHdrActive = IsHdrActive,
             CurrentMode = mode,
             CurrentModeValue = raw,
+            ColorSpace = ReadColorSpace(),
             AvailableModes = AvailableModes,
             Brightness = Read(Vcp.Brightness),
             Contrast = Read(Vcp.Contrast),

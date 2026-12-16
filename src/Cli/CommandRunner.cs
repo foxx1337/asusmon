@@ -209,6 +209,12 @@ internal sealed class CommandRunner
             if (summary.IsAsus)
             {
                 WriteSetting("GameVisual", DescribeMode(summary));
+
+                if (summary.ColorSpace is { } space)
+                {
+                    WriteSetting("Color space", space.Describe());
+                }
+
                 WriteSetting("Pipeline", summary.IsHdrActive ? "HDR" : "SDR");
             }
 
@@ -240,6 +246,11 @@ internal sealed class CommandRunner
         if (ShadowBoost.IsVerb(token))
         {
             return SetShadowBoost(cli);
+        }
+
+        if (ColorSpace.IsVerb(token))
+        {
+            return SetColorSpace(cli);
         }
 
         if (LevelFeature.Resolve(token) is { } feature)
@@ -287,7 +298,7 @@ internal sealed class CommandRunner
             _error.WriteLine(
                 readBack == uint.MaxValue
                     ? $"error: the monitor did not acknowledge 0x{mode.Code:X2}."
-                    : $"error: wrote 0x{mode.Value:X2} to 0x{mode.Code:X2} but the monitor reports 0x{readBack:X2}.");
+                    : $"error: wrote preset 0x{mode.Value:X2} to 0x{mode.Code:X2} but the monitor reports 0x{readBack:X4}.");
             return ExitCode.DdcFailure;
         }
 
@@ -357,6 +368,71 @@ internal sealed class CommandRunner
         }
 
         _out.WriteLine($"{display.Model ?? display.Description}: {feature.Name} -> {clamped} / {max}");
+        return ExitCode.Success;
+    }
+
+    /// <summary>
+    /// Sets the Display Color Space, which shares register 0xDC with the
+    /// GameVisual preset. The panel's own maximum high byte decides which
+    /// spaces are legal, so no capability-string lookup is needed.
+    /// </summary>
+    private int SetColorSpace(CommandLine cli)
+    {
+        string options = string.Join(", ", ColorSpace.Options.Select(o => o.Id));
+
+        if (cli.Args.Length < 2)
+        {
+            _error.WriteLine($"error: 'set colorspace' requires a space. One of: {options}.");
+            return ExitCode.UsageError;
+        }
+
+        string token = cli.Args[1];
+
+        if (ColorSpace.Resolve(token) is not { } option)
+        {
+            _error.WriteLine($"error: '{token}' is not a Display Color Space.");
+            _error.WriteLine($"       available: {options}");
+            return ExitCode.UsageError;
+        }
+
+        using DisplaySet displays = OpenDisplays(cli);
+        AsusDisplay? display = displays.Select(cli.MonitorIndex);
+
+        if (display is null)
+        {
+            _error.WriteLine("error: no matching monitor.");
+            return ExitCode.NoMonitor;
+        }
+
+        string name = display.Model ?? display.Description;
+
+        if (display.ReadColorSpace() is not { } state)
+        {
+            _error.WriteLine(display.IsAsus
+                ? $"error: {name} does not expose a Display Color Space."
+                : $"error: {display.Description} is not an ASUS display; Display Color Space is not available.");
+            return ExitCode.UnknownMode;
+        }
+
+        if (option.Value > state.Maximum)
+        {
+            _error.WriteLine($"error: {name} does not advertise the '{option.Id}' color space.");
+            _error.WriteLine(
+                "       available: " +
+                string.Join(", ", ColorSpace.Options.Where(o => o.Value <= state.Maximum).Select(o => o.Id)));
+            return ExitCode.UnknownMode;
+        }
+
+        if (!display.ApplyColorSpace(option.Value, out uint readBack))
+        {
+            _error.WriteLine(
+                readBack == uint.MaxValue
+                    ? $"error: the monitor did not acknowledge a write to 0x{ColorSpace.Code:X2}."
+                    : $"error: asked for color space 0x{option.Value:X2} but the monitor reports 0x{readBack:X4}.");
+            return ExitCode.DdcFailure;
+        }
+
+        _out.WriteLine($"{name}: Display Color Space -> {option.Name}");
         return ExitCode.Success;
     }
 
@@ -781,6 +857,8 @@ internal sealed class CommandRunner
               asusmon set contrast +5
               asusmon set shadowboost level2
               asusmon set sb dynamic
+              asusmon set colorspace srgb
+              asusmon set cs wide
               asusmon osd show
               asusmon osd down 3           # three presses of the joystick
               asusmon osd show down enter  # a sequence, played in order
@@ -843,6 +921,8 @@ internal sealed class CommandRunner
 
         _out.WriteLine($"  {"shadowboost <level>",-22} ASUS only, VCP 0x{ShadowBoost.Code:X2}. Levels below.");
         _out.WriteLine($"                         also: {string.Join(", ", ShadowBoost.VerbAliases.Skip(1))}");
+        _out.WriteLine($"  {"colorspace <space>",-22} ASUS only, high byte of VCP 0x{ColorSpace.Code:X2}. Spaces below.");
+        _out.WriteLine($"                         also: {string.Join(", ", ColorSpace.VerbAliases.Skip(1))}");
         _out.WriteLine();
         _out.WriteLine("  shadow boost levels:");
 
@@ -858,11 +938,29 @@ internal sealed class CommandRunner
         }
 
         _out.WriteLine();
+        _out.WriteLine("  display color spaces:");
+
+        int spaceWidth = ColorSpace.Options.Max(o => o.Id.Length);
+
+        foreach (EnumOption option in ColorSpace.Options)
+        {
+            string aliases = option.Aliases is { Length: > 0 } list
+                ? $"  also: {string.Join(", ", list)}"
+                : string.Empty;
+
+            _out.WriteLine($"    {option.Id.PadRight(spaceWidth)}  {option.Name,-20}{aliases}");
+        }
+
+        _out.WriteLine();
         _out.WriteLine("  Level names match with or without spaces, e.g. \"Level 2\" or level2.");
         _out.WriteLine("  All setting and level names are case insensitive.");
         _out.WriteLine(
             "  Shadow Boost is reported as unavailable by the sRGB, sRGB Cal and MOBA");
         _out.WriteLine(
             "  presets, and while the panel is in HDR.");
+        _out.WriteLine(
+            "  The color space shares register 0xDC with the GameVisual preset, so it");
+        _out.WriteLine(
+            "  survives a preset switch here even though DisplayWidgetCenter resets it.");
     }
 }
