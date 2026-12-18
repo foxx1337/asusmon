@@ -122,7 +122,7 @@ internal sealed class CommandRunner
             if (hdr.Count > 0)
             {
                 _out.WriteLine();
-                _out.WriteLine("  HDR presets (active only while the panel is in HDR):");
+                _out.WriteLine("  GameVisual presets (HDR):");
                 WriteModeTable(hdr, summary);
             }
 
@@ -286,19 +286,9 @@ internal sealed class CommandRunner
             return ExitCode.UnknownMode;
         }
 
-        if (mode.Family != GameVisualFamily.Sdr && !display.IsHdrActive)
+        if (display.ApplyMode(mode) is { } error)
         {
-            _error.WriteLine(
-                $"warning: '{mode.Id}' is an HDR preset but the panel is currently in SDR. " +
-                "Enable HDR in Windows display settings first.");
-        }
-
-        if (!display.ApplyMode(mode, out uint readBack))
-        {
-            _error.WriteLine(
-                readBack == uint.MaxValue
-                    ? $"error: the monitor did not acknowledge 0x{mode.Code:X2}."
-                    : $"error: wrote preset 0x{mode.Value:X2} to 0x{mode.Code:X2} but the monitor reports 0x{readBack:X4}.");
+            _error.WriteLine($"error: {display.Model ?? display.Description}: {error}");
             return ExitCode.DdcFailure;
         }
 
@@ -842,6 +832,9 @@ internal sealed class CommandRunner
               -c, --console          Force console output even without an attached console
                   --refresh          Re-read capability strings instead of using the cache
                   --no-cache         Bypass the capability cache entirely
+
+            Selecting a preset turns Windows HDR on for HDR presets or off for SDR presets
+            on the selected monitor.
             """);
 
         PrintSettings();

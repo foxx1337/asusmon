@@ -29,7 +29,7 @@
                            Style="{StaticResource BodyTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-                <ItemsControl x:Name="MonitorList">
+                <ItemsControl x:Name="MonitorList" IsEnabled="{x:Bind IsIdle, Mode=OneWay}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <StackPanel Spacing="16" />
@@ -160,6 +160,7 @@
               BorderThickness="0,1,0,0">
             <TextBlock x:Name="StatusText"
                        VerticalAlignment="Center"
+                       TextWrapping="Wrap"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <Button Grid.Column="1" Click="OnRefreshClick" IsEnabled="{x:Bind IsIdle, Mode=OneWay}">

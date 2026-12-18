@@ -71,7 +71,7 @@ internal sealed class DisplaySummary
 /// </summary>
 internal sealed class AsusDisplay : IDisposable
 {
-    private readonly DdcMonitor _monitor;
+    private DdcMonitor _monitor;
     private readonly CapabilityCache? _cache;
     private MonitorCapabilities? _capabilities;
     private bool _capabilitiesLoaded;
@@ -206,12 +206,14 @@ internal sealed class AsusDisplay : IDisposable
             if (!_hdrLoaded)
             {
                 _hdrLoaded = true;
-                _hdrActive = IsAsus && Read(Vcp.HdrMode) is { Current: > 0 and not 0xFE };
+                _hdrActive = IsAsus && IsPanelHdrActive(Read(Vcp.HdrMode));
             }
 
             return _hdrActive;
         }
     }
+
+    private static bool IsPanelHdrActive(Reading? reading) => reading is { Current: > 0 and not 0xFE };
 
     /// <summary>Resolves the preset currently selected on the monitor.</summary>
     public (GameVisualMode? Mode, uint? RawValue) ReadCurrentMode()
@@ -300,10 +302,26 @@ internal sealed class AsusDisplay : IDisposable
     }
 
     /// <summary>
-    /// Applies a preset and reads the value back to confirm the panel accepted
-    /// it. DDC/CI writes are fire-and-forget, so read-back is the only proof.
+    /// Switches Windows to the preset's pipeline, then writes and verifies the preset over DDC/CI.
+    /// Returns an error message on failure.
     /// </summary>
-    public bool ApplyMode(GameVisualMode mode, out uint readBack)
+    public string? ApplyMode(GameVisualMode mode)
+    {
+        bool hdr = mode.Family != GameVisualFamily.Sdr;
+        _hdrLoaded = false;
+
+        if (WindowsHdr.EnsureState(DeviceName, hdr, out bool changed) is { } hdrError)
+        {
+            return hdrError;
+        }
+
+        string? presetError = ApplyPanelMode(mode, hdr, changed);
+        return changed && presetError is not null
+            ? $"Windows HDR is now {(hdr ? "on" : "off")}, but the preset was not confirmed. {presetError}"
+            : presetError;
+    }
+
+    private string? ApplyPanelMode(GameVisualMode mode, bool hdr, bool pipelineChanged)
     {
         uint value = mode.Value;
 
@@ -319,25 +337,91 @@ internal sealed class AsusDisplay : IDisposable
             value = 0x0A;
         }
 
+        if (!pipelineChanged)
+        {
+            return WritePreset(mode.Code, value, mode.Code == Vcp.GameVisual ? Read(Vcp.GameVisual) : null);
+        }
+
+        string error = $"The monitor did not become ready for {(hdr ? "HDR" : "SDR")}.";
+        long start = Environment.TickCount64;
+
+        do
+        {
+            // A pipeline switch can reset the link even after the panel begins to answer DDC/CI requests.
+            if (ReopenMonitor() && Read(mode.Code) is { Current: not 0xFE } preset &&
+                (hdr ? IsPanelHdrActive(preset) : PanelIsReadyForSdr()))
+            {
+                if (WritePreset(mode.Code, value, preset) is not { } writeError)
+                {
+                    return null;
+                }
+
+                error = writeError;
+            }
+
+            Thread.Sleep(100);
+        }
+        while (Environment.TickCount64 - start < 5000);
+
+        return error;
+    }
+
+    private bool PanelIsReadyForSdr() => Read(Vcp.HdrMode) switch
+    {
+        { Current: 0 or 0xFE } => true,
+        null => Capabilities?.Supports(Vcp.HdrMode) != true,
+        _ => false,
+    };
+
+    private string? WritePreset(byte code, uint value, Reading? current)
+    {
         // 0xDC packs the Display Color Space into its high byte. Writing a bare
         // preset number - which is what DisplayWidgetCenter does - zeroes that
         // byte and silently drags the panel back to Wide Gamut, so carry the
         // current space across.
-        if (mode.Code == Vcp.GameVisual && Read(Vcp.GameVisual) is { } packed)
+        if (code == Vcp.GameVisual)
         {
+            if (current is not { } packed)
+            {
+                return "Could not read the current Display Color Space from VCP 0xDC.";
+            }
+
             value = ColorSpace.Pack(ColorSpace.SpaceOf(packed.Current), value);
         }
 
-        if (!Write(mode.Code, value))
+        if (!Write(code, value))
         {
-            readBack = 0;
-            return false;
+            return $"Could not write preset 0x{value:X4} to VCP 0x{code:X2}.";
         }
 
         Thread.Sleep(150);
 
-        readBack = Read(mode.Code)?.Current ?? uint.MaxValue;
-        return readBack == value;
+        return Read(code)?.Current switch
+        {
+            null => $"The monitor did not acknowledge VCP 0x{code:X2}.",
+            uint readBack when readBack == value => null,
+            uint readBack => $"Wrote preset 0x{value:X4} to VCP 0x{code:X2}, but the monitor reports 0x{readBack:X4}.",
+        };
+    }
+
+    private bool ReopenMonitor()
+    {
+        List<DdcMonitor> monitors = MonitorEnumerator.Enumerate(DeviceName);
+
+        if (monitors is [DdcMonitor replacement] &&
+            string.Equals(replacement.HardwareId, _monitor.HardwareId, StringComparison.OrdinalIgnoreCase))
+        {
+            _monitor.Dispose();
+            _monitor = replacement;
+            return true;
+        }
+
+        foreach (DdcMonitor monitor in monitors)
+        {
+            monitor.Dispose();
+        }
+
+        return false;
     }
 
     /// <summary>

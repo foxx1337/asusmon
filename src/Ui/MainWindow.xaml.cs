@@ -185,6 +185,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         MonitorViewModel vm = new()
         {
             MonitorIndex = summary.Index,
+            DeviceName = summary.DeviceName,
             Title = string.IsNullOrWhiteSpace(summary.Description) ? "Display" : summary.Description,
             Subtitle = BuildSubtitle(summary),
             IsAsus = summary.IsAsus,
@@ -194,16 +195,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         foreach (GameVisualMode mode in summary.AvailableModes)
         {
-            // A preset only applies while the panel is in the matching pipeline:
-            // SDR presets need SDR, HDR/Dolby presets need HDR.
-            bool needsOtherPipeline = (mode.Family != GameVisualFamily.Sdr) != summary.IsHdrActive;
-
             vm.Modes.Add(new ModeViewModel
             {
                 Id = mode.Id,
-                Label = needsOtherPipeline
-                    ? $"{mode.Name}  (needs {(summary.IsHdrActive ? "SDR" : "HDR")})"
-                    : mode.Name,
+                Label = mode.Name,
                 Mode = mode,
             });
         }
@@ -216,7 +211,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     /// <summary>
     /// Copies the mutable part of a summary onto an existing card. The preset
-    /// list is fixed for a given panel and pipeline, but everything it governs —
+    /// list is fixed for a given panel, but everything it governs —
     /// selection, levels and the settings rows — is re-read.
     /// </summary>
     private static void ApplyState(MonitorViewModel vm, DisplaySummary summary)
@@ -234,6 +229,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             }
         }
 
+        vm.AppliedModeIndex = selected;
         vm.SelectedModeIndex = selected;
 
         vm.Settings.Clear();
@@ -296,55 +292,47 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is not ComboBox { Tag: MonitorViewModel vm } box ||
+        if (!IsIdle ||
+            sender is not ComboBox { Tag: MonitorViewModel vm } box ||
             vm.IsPopulating ||
+            box.SelectedIndex == vm.AppliedModeIndex ||
             box.SelectedItem is not ModeViewModel selection)
         {
             return;
         }
 
         IsIdle = false;
+        CancelPendingLevels(vm.MonitorIndex);
         StatusText.Text = $"Switching to {selection.Mode.Name}...";
 
-        (bool applied, uint readBack) = await Task.Run(() =>
+        (string? error, DisplaySummary? fresh) = await Task.Run(() =>
         {
             using DisplaySet displays = DisplaySet.Open(CapabilityCache.Open(enabled: true));
             AsusDisplay? display = displays.Select(vm.MonitorIndex);
 
-            if (display is null)
+            if (display is null || !string.Equals(display.DeviceName, vm.DeviceName, StringComparison.OrdinalIgnoreCase))
             {
-                return (false, 0u);
+                return ("The selected monitor changed. Refresh the monitor list.", (DisplaySummary?)null);
             }
 
-            bool ok = display.ApplyMode(selection.Mode, out uint value);
-            return (ok, value);
+            string? applyError = display.ApplyMode(selection.Mode);
+            return (applyError, display.Summarize());
         });
 
-        StatusText.Text = applied
-            ? $"GameVisual set to {selection.Mode.Name}"
-            : $"Monitor rejected {selection.Mode.Name} (reported 0x{readBack:X2})";
+        StatusText.Text = error ?? $"GameVisual set to {selection.Mode.Name}";
 
-        // A preset carries its own brightness, contrast and sharpness, so the
-        // card is now stale. Only this monitor is re-read; the others are
-        // untouched and a full refresh would cost a DDC/CI round trip each.
-        if (applied)
+        // Even a rejected preset can leave Windows in a different pipeline.
+        vm.IsPopulating = true;
+        if (fresh is not null)
         {
-            CancelPendingLevels(vm.MonitorIndex);
-
-            DisplaySummary? fresh = await Task.Run(() =>
-            {
-                using DisplaySet displays = DisplaySet.Open(CapabilityCache.Open(enabled: true));
-                return displays.Select(vm.MonitorIndex)?.Summarize();
-            });
-
-            if (fresh is not null)
-            {
-                vm.IsPopulating = true;
-                ApplyState(vm, fresh);
-                vm.IsPopulating = false;
-            }
+            ApplyState(vm, fresh);
+        }
+        else
+        {
+            vm.SelectedModeIndex = vm.AppliedModeIndex;
         }
 
+        vm.IsPopulating = false;
         IsIdle = true;
     }
 
@@ -381,7 +369,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private async Task OnLevelChangedAsync(object sender, RangeBaseValueChangedEventArgs e, LevelFeature feature)
     {
-        if (sender is not Slider { Tag: MonitorViewModel vm })
+        if (!IsIdle || sender is not Slider { Tag: MonitorViewModel vm } || vm.IsPopulating)
         {
             return;
         }

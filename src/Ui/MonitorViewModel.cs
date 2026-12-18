@@ -54,6 +54,10 @@ public sealed class MonitorViewModel : INotifyPropertyChanged
 
     internal int MonitorIndex { get; set; }
 
+    internal string DeviceName { get; set; } = string.Empty;
+
+    internal int AppliedModeIndex { get; set; } = -1;
+
     public string Title { get; set; } = string.Empty;
 
     public string Subtitle { get; set; } = string.Empty;

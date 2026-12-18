@@ -95,7 +95,7 @@ quantises a value to its own step size, the accepted value is reported instead
 of being treated as a failure.
 
 Exit codes: `0` success, `1` bad usage, `2` no monitor matched, `3` DDC/CI
-failure, `4` unknown mode or setting value.
+or Windows HDR failure, `4` unknown mode or setting value.
 
 ### OSD control
 
@@ -287,8 +287,10 @@ tokens — `E2(0000 0100 0200 01 02 03 04 05 06 07)` rather than as whole words 
 so `GameVisualCatalog.IsValueDeclared` accepts a composite value when both of its
 halves are declared.
 
-A preset only takes effect while the panel is in the matching pipeline: `0xDC`
-applies in SDR, `0xE2` in HDR. `set` warns when the two do not match.
+Selecting a preset with `set` or the GUI drop-down turns Windows HDR on for HDR
+presets and off for SDR presets, on the selected display only. The app waits for
+the monitor to switch pipelines before applying the preset. Raw `vcp` writes
+do not change Windows HDR.
 
 ### Display Color Space
 

@@ -8,7 +8,7 @@ namespace AsusMon.Ddc;
 /// </summary>
 internal static unsafe class MonitorEnumerator
 {
-    public static List<DdcMonitor> Enumerate()
+    public static List<DdcMonitor> Enumerate(string? onlyDevice = null)
     {
         List<nint> handles = [];
         GCHandle state = GCHandle.Alloc(handles);
@@ -28,6 +28,11 @@ internal static unsafe class MonitorEnumerator
         foreach (nint hMonitor in handles)
         {
             (string deviceName, bool isPrimary) = DescribeAdapter(hMonitor);
+
+            if (onlyDevice is not null && !string.Equals(onlyDevice, deviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
 
             if (!NativeMethods.GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) || count == 0)
             {
